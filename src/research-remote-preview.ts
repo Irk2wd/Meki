@@ -69,16 +69,27 @@ export class RemotePreviewUI {
       catch (error) { this.formStatus(message(error)); }
     };
   }
-  subscribe(c?: PreviewConnection) {
-    this.settings.innerHTML = `<form><header class="dialog-heading"><h2 id="research-remote-settings-title">${c ? ht("订阅设置") : ht("订阅远程项目")}</h2>${close()}</header>
-      <p>${c ? ht("迁移后在这里更换地址。项目 ID 相同即可继续使用这项订阅。") : ht("填写发布者提供的项目目录和只读账号。首次下载后可离线查看。")}</p>
-      ${loginFields(c)}<p role="status"></p><footer>${c ? `<button type="button" class="text-button" data-remove>${ht("移除订阅")}</button>` : ''}
+  subscribe(c?: PreviewConnection, picker?: { host: HTMLElement; back: () => void; close: () => void }) {
+    const host = picker?.host ?? this.settings;
+    host.innerHTML = `<form><header class="${picker ? 'picker-heading' : 'dialog-heading'}">
+      ${picker ? `<button type="button" class="icon-button picker-back" data-remote-back aria-label="${ht("返回科研项目")}" title="${ht("返回科研项目")}">${icon('back',18)}</button>` : ''}
+      <h2 id="${picker ? 'research-remote-settings-title-picker' : 'research-remote-settings-title'}">${c ? ht("订阅设置") : ht("订阅远程项目")}</h2>${close()}</header>
+      <div class="picker-form-body"><p>${c ? ht("迁移后在这里更换地址。项目 ID 相同即可继续使用这项订阅。") : ht("填写发布者提供的项目目录和只读账号。首次下载后可离线查看。")}</p>
+      ${loginFields(c)}</div><footer class="${picker ? 'picker-footer' : ''}"><p class="groups-status" role="status" aria-live="polite"></p>${c ? `<button type="button" class="text-button" data-remove>${ht("移除订阅")}</button>` : ''}
       <button type="submit" class="primary-button">${c ? ht("保存连接") : ht("订阅并打开")}</button></footer></form>`;
+    const form = host.querySelector('form')!;
+    if (picker) {
+      form.querySelector<HTMLButtonElement>('[data-remote-back]')!.onclick = picker.back;
+      form.querySelector<HTMLButtonElement>('[data-remote-close]')!.onclick = picker.close;
+      form.querySelector<HTMLInputElement>('[name=url]')!.focus({preventScroll:true});
+    }
     this.form(async data => {
       const saved = await window.meki.previewSubscribe(readLogin(data),c?.id);
-      this.settings.close(); await this.openProject(saved);
-    },t("正在读取远程快照…"));
-    const remove = this.settings.querySelector<HTMLButtonElement>('[data-remove]');
+      if (!form.isConnected || !form.closest('dialog')?.open) return;
+      if (picker) picker.close(); else this.settings.close();
+      await this.openProject(saved);
+    },t("正在读取远程快照…"), host);
+    const remove = form.querySelector<HTMLButtonElement>('[data-remove]');
     if (remove && c) remove.onclick = async () => {
       try {
         await window.meki.previewUnsubscribe(c.id);
@@ -86,20 +97,21 @@ export class RemotePreviewUI {
       } catch (error) { this.formStatus(message(error)); }
     };
   }
-  private form(action:(data:FormData)=>Promise<void>, busy:string) {
-    const form = this.settings.querySelector('form')!;
+  private form(action:(data:FormData)=>Promise<void>, busy:string, host:HTMLElement = this.settings) {
+    const form = host.querySelector('form')!;
     form.onsubmit = async event => {
       event.preventDefault();
-      const buttons = [...form.querySelectorAll<HTMLButtonElement>('button')];
+      const buttons = [...form.querySelectorAll<HTMLButtonElement>(host === this.settings ? 'button' : 'button:not([data-remote-back],[data-remote-close])')];
       const data = new FormData(form);
       buttons.forEach(b => b.disabled = true);
-      this.settings.oncancel = e => e.preventDefault();
-      this.formStatus(busy);
+      if (host === this.settings) this.settings.oncancel = e => e.preventDefault();
+      const status = form.querySelector('[role=status]')!;
+      status.textContent = busy;
       try { await action(data); }
-      catch (error) { this.formStatus(message(error)); }
-      finally { buttons.forEach(b => b.disabled = false); this.settings.oncancel = null; }
+      catch (error) { status.textContent = message(error); }
+      finally { buttons.forEach(b => b.disabled = false); if (host === this.settings) this.settings.oncancel = null; }
     };
-    if (!this.settings.open) this.settings.showModal();
+    if (host === this.settings && !this.settings.open) this.settings.showModal();
   }
   private formStatus(text:string) { const el = this.settings.querySelector('[role=status]'); if (el) el.textContent = text; }
 }

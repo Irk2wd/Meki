@@ -7,7 +7,7 @@ import type { LinkedResearchSummary, ResearchBatch, ResearchEntry, ResearchField
 import { icon } from './icons';
 import { ComparisonGridEditor, ComparisonViewer } from './research-comparison';
 import { ResearchAISettingsDialog } from './research-ai-settings';
-import { SubscriptionGroups } from './research-subscription-groups';
+import { ResearchProjectPicker } from './research-project-picker';
 import { RemotePreviewUI } from './research-remote-preview';
 import type { PreviewConnection } from '../shared/research-preview';
 import { SubscribedReader } from './research-subscribed-reader';
@@ -393,7 +393,6 @@ export class ResearchWorkspace {
   private toolbar = document.createElement('header');
   private content = document.createElement('div');
   private dialog = document.createElement('dialog');
-  private projectPicker = document.createElement('dialog');
   private rangePicker = document.createElement('dialog');
   private tools: ResearchTools;
   private projectSearch: ResearchSearchDialog;
@@ -402,8 +401,14 @@ export class ResearchWorkspace {
   private syncStatus = '';
   private nextSubscriptionCheck = 0;
   private syncingSubscription?: Promise<void>;
-  private groups = new SubscriptionGroups(c => this.openSubscription(c), ids => this.closeRemovedProject(ids));
   private remote = new RemotePreviewUI(c => this.openSubscription(c), id => this.closeRemovedProject([id]));
+  private projectPicker = new ResearchProjectPicker(this.remote, {
+    current: () => ({root: this.root, subscription: this.subscription?.id}),
+    openLocal: path => this.hooks.openProject(path), openCopy: (copy, fromGroups) => this.openSubscription(copy, fromGroups),
+    removed: ids => this.closeRemovedProject(ids), blocked: () => this.hooks.blocked(),
+    notify: error => this.hooks.notify(errorText(error), true),
+  });
+  private openedFromGroups = false;
   readonly sharedReader = new SubscribedReader(id => this.openReference(id),
     () => this.hooks.settings(), editor => this.hooks.readerCreated(editor), (message, error) => this.hooks.notify(message, error));
   private readonly aiSettings = new ResearchAISettingsDialog();
@@ -471,10 +476,9 @@ export class ResearchWorkspace {
     this.eventLayout.observe(this.content);
     this.eventLayout.observe(this.host);
     this.dialog.id = 'research-record-dialog';
-    this.projectPicker.id = 'research-project-picker';
     this.rangePicker.id = 'research-range-picker';
     this.rangePicker.setAttribute('aria-labelledby', 'research-range-picker-title');
-    document.body.append(this.dialog, this.projectPicker, this.rangePicker);
+    document.body.append(this.dialog, this.rangePicker);
     for (const element of [this.sidebar, this.panel]) {
       element.addEventListener('click', event => { void this.click(event).catch(error => this.hooks.notify(errorText(error), true)); });
       element.addEventListener('pointerdown', event => {
@@ -564,28 +568,6 @@ export class ResearchWorkspace {
     window.meki.onPreviewRemoved(ids => {
       void this.closeRemovedProject(ids).catch(error => this.hooks.notify(errorText(error),true));
     });
-    this.projectPicker.addEventListener('click', event => {
-      const target = event.target as HTMLElement;
-      if (target.closest('[data-subscription-groups]')) {
-        this.projectPicker.close();
-        void this.groups.show().catch(error => this.hooks.notify(errorText(error),true));
-        return;
-      }
-      if (target.closest('[data-remote-subscribe]')) { this.projectPicker.close(); this.remote.subscribe(); return; }
-      const remote = target.closest<HTMLButtonElement>('[data-subscription]');
-      if (remote) {
-        this.projectPicker.close();
-        void window.meki.previewSubscriptions().then(list => {
-          const c = list.find(sub => sub.id === remote.dataset.subscription);
-          if (c) return this.openSubscription(c);
-        }).catch(error => this.hooks.notify(errorText(error), true));
-        return;
-      }
-      const button = target.closest<HTMLButtonElement>('[data-research-project]');
-      if (!button || this.hooks.blocked()) return;
-      this.projectPicker.close();
-      void this.hooks.openProject(button.dataset.researchProject!).catch(error => this.hooks.notify(errorText(error), true));
-    });
     this.rangePicker.addEventListener('click', event => {
       if ((event.target as Element).closest('[data-research-cancel]')) this.rangePicker.close();
     });
@@ -617,11 +599,12 @@ export class ResearchWorkspace {
     else { localStorage.removeItem('mekir.lastSubscription'); await this.show(); }
   }
 
-  private async openSubscription(connection: PreviewConnection) {
+  private async openSubscription(connection: PreviewConnection, fromGroups = false) {
     if (this.readerOpen) await this.hooks.closeReader();
     else this.sharedReader.close();
     this.subscriptionRequest++;
     this.subscription = connection;
+    this.openedFromGroups = fromGroups;
     this.syncingSubscription = undefined;
     this.syncStatus = '';
     this.nextSubscriptionCheck = Infinity;
@@ -643,6 +626,7 @@ export class ResearchWorkspace {
     this.subscriptionRequest++;
     this.closeReader(false);
     this.subscription = undefined;
+    this.openedFromGroups = false;
     this.syncingSubscription = undefined;
     this.syncStatus = '';
     localStorage.removeItem('mekir.lastSubscription');
@@ -1010,20 +994,8 @@ export class ResearchWorkspace {
     await this.hooks.open(state.root, id, origin);
   }
 
-  async showProjects() {
-    const [projects, subscriptions] = await Promise.all([window.meki.listResearchProjects(), window.meki.previewSubscriptions()]);
-    if (this.projectPicker.open) return;
-    this.projectPicker.innerHTML = `<div class="dialog-heading"><h2>${ht("科研项目")}</h2><form method="dialog"><button class="icon-button" aria-label="${ht("关闭")}">${icon('close', 16)}</button></form></div>
-      <ul class="research-project-list">${projects.map(project => `<li><button type="button" data-research-project="${escape(project.root)}"${!this.subscription && project.root === this.root ? ' aria-current="true"' : ''}>
-        ${icon('folder', 17)}<span><strong>${escape(project.title)}</strong><small>${escape(project.root)}</small></span></button></li>`).join('')}
-        ${subscriptions.map(c => `<li><button type="button" data-subscription="${escape(c.id)}"${c.id === this.subscription?.id ? ' aria-current="true"' : ''}>
-        ${icon('link', 17)}<span><strong>${escape(c.title)}</strong><small>${ht("远程订阅 · 只读")} · ${escape(c.url)}</small></span></button></li>`).join('')}</ul>
-      <div class="research-picker-actions"><button type="button" class="secondary-button" data-subscription-groups>${ht("订阅组")}</button><button type="button" class="text-button" data-remote-subscribe>${ht("按项目地址订阅")}</button><button type="button" class="primary-button" data-action="research-open-project">${ht("打开科研项目")}</button>
-        <button type="button" class="secondary-button" data-action="research-demo">${ht("创建示例项目")}</button></div>`;
-    this.projectPicker.showModal();
-  }
-
-  closeProjects() { if (this.projectPicker.open) this.projectPicker.close(); }
+  showProjects() { return this.projectPicker.show(); }
+  closeProjects() { this.projectPicker.close(); }
 
   async refresh(force = false) {
     if (!this.visible) return;
@@ -1350,7 +1322,9 @@ export class ResearchWorkspace {
     const toggleLabel = expanded ? ht("收起侧栏") : ht("展开侧栏");
     const toggle = document.getElementById('window-caption') ? '' : `<button type="button" class="icon-button" data-action="sidebar" aria-label="${toggleLabel}" aria-controls="app-sidebar" aria-expanded="${expanded}" title="${toggleLabel}">${icon('layout', 17)}</button>`;
     const phaseCrumb = active?.page === 'timeline' && state?.project.phases.find(phase => phase.id === this.phaseId)?.title;
-    this.toolbar.innerHTML = `<div class="research-breadcrumb">${toggle}${state ? `<span title="${escape(state.project.title)}">${escape(state.project.title)}</span><i aria-hidden="true">/</i>` : ''}
+    const groupsBack = this.openedFromGroups && this.subscription?.accountId
+      ? `<button type="button" class="research-groups-return" data-research-return-groups aria-label="${ht("返回订阅组")}" title="${ht("返回订阅组")}">${icon('back',15)}<span>${ht("订阅组")}</span></button>` : '';
+    this.toolbar.innerHTML = `<div class="research-breadcrumb">${toggle}${groupsBack}${state ? `<span title="${escape(state.project.title)}">${escape(state.project.title)}</span><i aria-hidden="true">/</i>` : ''}
       <span>${escape(active?.label || t("科研项目"))}</span>${phaseCrumb ? `<i aria-hidden="true">/</i><span>${escape(phaseCrumb)}</span>` : ''}</div>
       ${state || this.readOnly ? `<div class="research-toolbar-actions">${this.readOnly ? `<small data-subscription-status role="status">${escape(this.syncStatus)}</small>` : ''}<button type="button" class="secondary-button research-toolbar-search" data-research-search aria-haspopup="dialog" aria-label="${ht("搜索项目")}">${icon('search', 15)}<span>${ht("搜索项目")}</span></button><button type="button" class="icon-button" data-action="refresh" aria-label="${ht("刷新项目")}" title="${ht("刷新项目")}">${icon('refresh', 17)}</button></div>` : ''}`;
     if (!state || !active || !today) {
@@ -1825,9 +1799,12 @@ export class ResearchWorkspace {
     if (this.subscription && button.dataset.action === 'refresh') {
       event.stopPropagation(); await this.syncSubscription(true); return;
     }
+    if (this.subscription?.accountId && button.hasAttribute('data-research-return-groups')) {
+      this.projectPicker.showGroups(this.subscription.accountId); return;
+    }
     if (this.subscription && button.hasAttribute('data-subscription-settings')) {
       const active = (await window.meki.previewSubscriptions()).find(c => c.id === this.subscription?.id);
-      if (active?.accountId) await this.groups.show(active.accountId);
+      if (active?.accountId) this.projectPicker.showGroups(active.accountId);
       else if (active) this.remote.subscribe(active);
       return;
     }

@@ -430,11 +430,11 @@ async function openRecentFolder(path: string) {
 }
 
 async function openResearchProject(path?: string, demo = false) {
-  researchUI.closeProjects();
   await perform(async () => {
     if (researchUI.readerOpen) await persistDraft();
     const result = demo ? await window.meki.createResearchDemo() : await window.meki.openResearchProject(path);
     if (!result) return;
+    researchUI.closeProjects();
     researchUI.useLocalProject();
     researchReaderHistory.length = 0;
     setResearchEditing(false);

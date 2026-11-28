@@ -709,12 +709,9 @@ button.research-timeline-event:not([data-latest-event]):focus-visible,
 .research-rules details { padding-block: 5px; }
 .research-settings summary, .research-problems summary, .research-source-choices summary { cursor: pointer; }
 
-#research-project-picker { width: min(540px, calc(100vw - 28px)); max-height: calc(100% - 36px); overflow-y: auto; }
-#research-project-picker .dialog-heading { margin-bottom: 11px; }
 #research-range-picker { width: min(410px, calc(100vw - 28px)); border-radius: 14px; }
 #research-range-picker .dialog-heading { margin-bottom: 13px; }
 #research-range-picker .research-actions { justify-content: flex-end; }
-.research-picker-actions { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
 
 .research-source-folders > ul { margin: 8px 0 0; }
 .research-source-folders > ul > li { padding: 10px 0; border-block-start: 1px solid var(--border); }

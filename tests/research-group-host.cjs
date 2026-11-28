@@ -21,12 +21,15 @@ async function groupHost() {
     files.set(base+'snapshots/'+rev+'.json',bytes);
     files.set(base+'media/'+image+'.png',pixel);
   }
-  const server = http.createServer((req,res) => {
+  const server = http.createServer(async (req,res) => {
     calls.push(req.url);
     const send = (status, data) => { res.writeHead(status); res.end(data); };
     const auth = Buffer.from((req.headers.authorization || '').split(' ')[1] || '', 'base64').toString();
     if (auth !== 'member:test-only' || req.method !== 'GET') return send(401);
-    if (req.url === '/_mekir/accounts/member.json') return send(state.catalogStatus,JSON.stringify(state.catalog));
+    if (req.url === '/_mekir/accounts/member.json') {
+      if (state.beforeCatalog) await state.beforeCatalog();
+      return send(state.catalogStatus,JSON.stringify(state.catalog));
+    }
     if (!state.catalog.projects.some(p => req.url.startsWith('/'+p.directory+'/'))) return send(403);
     return send(files.has(req.url) ? 200 : 404, files.get(req.url));
   });

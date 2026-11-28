@@ -63,8 +63,8 @@ try {
   const localRoot = (await page.evaluate(() => window.meki.researchSnapshot())).root;
   const localBefore = await page.evaluate(() => window.meki.researchSnapshot());
   await openPicker(); await click('[data-remote-subscribe]');
-  await page.locator('#research-remote-settings [name=url]').fill('http://127.0.0.1:' + server.address().port + '/');
-  await click('#research-remote-settings [type=submit]');
+  await page.locator('#research-project-picker [name=url]').fill('http://127.0.0.1:' + server.address().port + '/');
+  await click('#research-project-picker [type=submit]');
   await page.getByRole('heading',{name:'森林远程研究',exact:true}).waitFor();
   assert.equal(await page.locator('#research-remote-viewer[open], [data-research-new], [data-research-edit]').count(),0);
   assert.match(await page.locator('.research-overview-stats').textContent(),/3 条实验/);
