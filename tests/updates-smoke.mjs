@@ -3,13 +3,15 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { keys, fixture, server } = require('./update-fixture.cjs');
 const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
-const [major, minor, patch] = require('../electron/update-policy.cjs').version(pkg.version);
-const updateVersion = `${major}.${minor}.${patch + 1}`, installerVersion = `${major}.${minor}.${patch + 2}`;
+const [major, minor, patch, beta] = require('../electron/update-policy.cjs').version(pkg.version);
+const updateVersion = beta ? `${major}.${minor}.${patch}-beta.${beta + 1}` : `${major}.${minor}.${patch + 1}`;
+const installerVersion = `${major}.${minor}.${patch + 2}`;
 const pair = keys(), run = await fs.mkdtemp(path.join(root, 'test-results', 'updates-'));
 const profile = path.join(run, 'profile'), documentPath = path.join(run, '更新期间的文稿.md');
 const publicPath = path.join(run, 'verification.pem'), original = '\uFEFF# 更新检查\r\n\r\n保存我的文字。\r\n';
@@ -35,7 +37,16 @@ async function launch(environment = env) {
   await page.waitForSelector('#shell[data-ready="true"]');
 }
 async function exit() { if (app) { await app.evaluate(({ app }) => app.exit(0)).catch(() => {}); await app.close().catch(() => {}); app = null; } }
-async function status(value) { await page.waitForFunction(async expected => (await window.meki.updateState()).status === expected, value); }
+async function status(value) {
+  const deadline = Date.now() + 15000;
+  let state;
+  do {
+    state = await page.evaluate(() => window.meki.updateState());
+    if (state.status === value) return state;
+    await sleep(50);
+  } while (Date.now() < deadline);
+  assert.equal(state.status, value, state.message);
+}
 async function waitApply() { await page.locator('[data-update="apply"]:not(:disabled)').waitFor({ state: 'visible' }); }
 try {
   const productionProfile = path.join(run, 'production-profile'), productionUpdates = path.join(productionProfile, 'updates-v1');
@@ -46,6 +57,20 @@ try {
   assert.equal(await page.locator('#update-title').textContent(), `${pkg.productName} 更新`);
   await exit();
   pass('the production app exposes its updater without test mode');
+
+  if (beta) {
+    const automaticProfile = path.join(run, 'automatic-beta-profile');
+    const automaticEnv = { ...env, MEKI_USER_DATA: automaticProfile, MEKI_TEST_AUTO_UPDATE: '1' };
+    await launch(automaticEnv); await status('ready');
+    assert.equal(await page.evaluate(async () => (await window.meki.updateState()).notificationVersion), updateVersion);
+    await page.locator('[data-action="updates"]').click();
+    assert.match(await page.locator('#automatic-updates-label').textContent(), /Beta/);
+    assert.match(await page.locator('#update-message').textContent(), /下次启动/);
+    await exit(); await launch({ ...env, MEKI_USER_DATA: automaticProfile });
+    assert.equal(await fs.readFile(path.join(automaticProfile, 'updated-code-loaded.txt'), 'utf8'), updateVersion);
+    await exit(); remote.requests.length = 0;
+    pass('an unattended beta download becomes active on the next normal launch');
+  }
 
   await launch();
   assert.equal(remote.requests.length, 0, 'opening the editor must not contact GitHub');

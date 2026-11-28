@@ -31,7 +31,7 @@ class GithubUpdates {
       }
       if (!response.ok) {
         await response.body?.cancel();
-        if (response.status === 404 && !binary) throw Object.assign(new Error(t("尚无适用于当前平台的完整正式更新。")), { code: 'NO_RELEASE' });
+        if (response.status === 404 && !binary) throw Object.assign(new Error(t("尚无适用于当前平台的完整更新。")), { code: 'NO_RELEASE' });
         if (response.status === 403) throw new Error(t("GitHub 更新请求受限，请稍后重试。"));
         throw new Error(t("更新服务暂时不可用（{0}）。", response.status));
       }
@@ -43,17 +43,17 @@ class GithubUpdates {
   async bytes(resource, signal, limit, binary = false) {
     return readBytes(await this.response(resource, signal, binary), limit);
   }
-  async releaseForTag(tag, signal) {
-    versionFromTag(tag);
+  async releaseForTag(tag, signal, channel = 'stable') {
+    versionFromTag(tag, channel);
     const bytes = await this.bytes(`releases/tags/${tag}`, signal, 1024 * 1024);
     let release;
     try { release = JSON.parse(bytes.toString('utf8')); }
     catch { throw new Error(t("更新服务返回了无效清单。")); }
-    releaseInfo(release, this.repository);
+    releaseInfo(release, this.repository, channel);
     if (release.tag_name !== tag) throw new Error(t("更新服务返回了无效清单。"));
     return release;
   }
-  async latest(signal, platform) {
+  async latest(signal, platform, channel = 'stable') {
     const pageSize = 20;
     let latestRelease, latestVersion;
     // The repository's featured release and creation order can both differ from the mekiR version order.
@@ -66,7 +66,7 @@ class GithubUpdates {
       for (const release of releases) {
         let info;
         try {
-          info = releaseInfo(release, this.repository);
+          info = releaseInfo(release, this.repository, channel);
           for (const name of Object.values(names(info.version, platform))) asset(release, name);
         } catch { continue; }
         if (!latestVersion || newer(info.version, latestVersion)) {
@@ -76,7 +76,7 @@ class GithubUpdates {
       }
       if (releases.length < pageSize) break;
     }
-    if (!latestRelease) throw Object.assign(new Error(t("尚无适用于当前平台的完整正式更新。")), { code: 'NO_RELEASE' });
+    if (!latestRelease) throw Object.assign(new Error(t("尚无适用于当前平台的完整更新。")), { code: 'NO_RELEASE' });
     return latestRelease;
   }
   async manifest(asset, signal) {

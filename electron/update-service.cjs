@@ -8,7 +8,8 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const { names, newer, verifyManifest, compatible, versionFromTag, releaseInfo, asset, REPOSITORY } = require('./update-policy.cjs');
+const { names, newer, verifyManifest, compatible, updateChannel, versionFromTag, releaseInfo, asset, REPOSITORY } = require('./update-policy.cjs');
+const { parseVersion } = require('./app-identity.cjs');
 const { hashFile, atomicJson, regular, directory } = require('./update-runtime.cjs');
 const { GithubUpdates } = require('./update-network.cjs');
 
@@ -21,21 +22,23 @@ function matchingAsset(release, file) {
 class UpdateService {
   constructor({ runtime, network = new GithubUpdates(), mirror = null, notify = () => {}, clock = Date.now, timers = { setTimeout, clearTimeout } }) {
     Object.assign(this, { runtime, network, mirror, notify, clock, timers });
+    this.channel = updateChannel(runtime.baseVersion);
     this.preferencesFile = path.join(runtime.root, 'notifications-v1.json');
-    this.preferences = { automatic: true, dismissedVersion: null };
+    this.preferences = { automatic: true, dismissedVersion: null, lastAutomaticVersion: null };
     try {
       if (fs.existsSync(this.preferencesFile)) {
         regular(this.preferencesFile, 4096);
         const saved = JSON.parse(fs.readFileSync(this.preferencesFile, 'utf8'));
         if (saved.version !== 1 || typeof saved.automatic !== 'boolean' ||
-            saved.dismissedVersion !== null && !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(saved.dismissedVersion)) throw Error('Invalid update notification preferences');
-        this.preferences = { automatic: saved.automatic, dismissedVersion: saved.dismissedVersion };
+            saved.dismissedVersion !== null && !parseVersion(saved.dismissedVersion) ||
+            saved.lastAutomaticVersion != null && !parseVersion(saved.lastAutomaticVersion)) throw Error('Invalid update notification preferences');
+        this.preferences = { automatic: saved.automatic, dismissedVersion: saved.dismissedVersion, lastAutomaticVersion: saved.lastAutomaticVersion ?? null };
       }
     } catch (error) { this.preferences.automatic = false; console.warn('Meki could not read automatic update preferences:', error.message); }
     this.state = { status: 'idle', currentVersion: runtime.version, latestVersion: null, notes: '', releaseUrl: null, repository: REPOSITORY, kind: null, downloaded: 0, total: 0,
-      automatic: this.preferences.automatic, notificationVersion: null,
-      message: runtime.message ? t(runtime.message) : t("点击“检查更新”获取最新正式版本。") };
-    this.controller = null; this.candidate = null; this.ready = null;
+      channel: this.channel, automatic: this.preferences.automatic, notificationVersion: null,
+      message: runtime.message ? t(runtime.message) : t("点击“检查更新”查看可用版本。") };
+    this.controller = null; this.backgroundTransfer = null; this.candidate = null; this.ready = null;
     this.polling = false; this.timer = null; this.lastChecked = null;
   }
   savePreferences() { atomicJson(this.preferencesFile, { version: 1, ...this.preferences }); }
@@ -54,14 +57,23 @@ class UpdateService {
     if (this.controller || this.ready) { this.schedule(60000); return; }
     const now = this.clock(), last = this.lastChecked;
     if (last !== null && last <= now && now - last < this.interval) { this.schedule(this.interval - (now - last)); return; }
-    try { await this.check(); }
-    catch (error) { console.warn('Meki could not check for updates in the background:', error.message); }
+    try {
+      const state = await this.check({ background: true });
+      if (state.status === 'available' && this.shouldAutoDownload(state.kind, state.latestVersion) && !this.controller) {
+        await this.download({ background: true });
+      }
+    } catch (error) { console.warn('Meki could not check for updates in the background:', error.message); }
     finally { this.schedule(this.interval); }
+  }
+  shouldAutoDownload(kind, version) {
+    return this.channel === 'beta' && this.polling && this.state.automatic && kind === 'payload' &&
+      version !== this.preferences.dismissedVersion && version !== this.preferences.lastAutomaticVersion;
   }
   setAutomatic(enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError(t("自动更新提醒设置无效。"));
     const previous = this.preferences.automatic; this.preferences.automatic = enabled;
     try { this.savePreferences(); } catch (error) { this.preferences.automatic = previous; throw error; }
+    if (!enabled) this.backgroundTransfer?.abort();
     const notificationVersion = enabled && this.state.status === 'available' && this.state.latestVersion !== this.preferences.dismissedVersion ? this.state.latestVersion : null;
     const result = this.set({ automatic: enabled, notificationVersion });
     this.schedule(this.delay || 15000); return result;
@@ -79,8 +91,8 @@ class UpdateService {
     if (!this.mirror) return null;
     const { platform, key, version: current } = this.runtime;
     try {
-      const { tag, manifest: envelope, notes } = await this.mirror.latest(names(current, platform).manifest, signal);
-      const version = versionFromTag(tag);
+      const { tag, manifest: envelope, notes } = await this.mirror.latest(names(current, platform).manifest, signal, this.channel);
+      const version = versionFromTag(tag, this.channel);
       const manifest = verifyManifest(envelope, key, { version, platform });
       if (newer(current, version)) return null;
       const info = { version, notes: notes.slice(0, 16000), url: `https://github.com/${REPOSITORY}/releases/tag/${tag}` };
@@ -94,15 +106,15 @@ class UpdateService {
   }
   async checkGithub(signal) {
     const { platform, key, version: current } = this.runtime;
-    const release = await this.network.latest(signal, platform);
-    const info = releaseInfo(release, this.network.repository);
+    const release = await this.network.latest(signal, platform, this.channel);
+    const info = releaseInfo(release, this.network.repository, this.channel);
     if (!newer(info.version, current)) return { info };
     const envelope = await this.network.manifest(asset(release, names(info.version, platform).manifest), signal);
     const manifest = verifyManifest(envelope, key, { version: info.version, platform });
     const kind = compatible(manifest, this.runtime) ? 'payload' : 'installer';
     return { info, envelope, manifest, kind, download: matchingAsset(release, manifest[kind]) };
   }
-  async check() {
+  async check({ background = false } = {}) {
     this.busy(); const controller = this.controller = new AbortController();
     this.candidate = null; this.ready = null;
     this.set({ status: 'checking', latestVersion: null, notes: '', releaseUrl: null, repository: REPOSITORY, kind: null, total: 0, downloaded: 0, notificationVersion: null, message: t("正在检查更新…") });
@@ -111,8 +123,9 @@ class UpdateService {
       const { info, manifest, kind } = candidate;
       if (!manifest) return this.set({ status: 'current', latestVersion: info.version, notes: info.notes, releaseUrl: info.url, message: t("当前已是最新版本。") });
       this.candidate = candidate;
+      const preparing = background && this.shouldAutoDownload(kind, info.version);
       return this.set({ status: 'available', latestVersion: info.version, notes: info.notes, releaseUrl: info.url, kind, total: manifest[kind].size,
-        notificationVersion: this.state.automatic && this.preferences.dismissedVersion !== info.version ? info.version : null,
+        notificationVersion: !preparing && this.state.automatic && this.preferences.dismissedVersion !== info.version ? info.version : null,
         message: kind === 'payload' ? t("有新版本。只下载程序代码，安装后重启生效。") : t("此版本更新了运行环境或应用图标，需要下载安装器。") });
     } catch (error) { return this.set({ status: controller.signal.aborted ? 'idle' : 'error', message: controller.signal.aborted ? t("已取消检查。") : error.message }); }
     finally { this.controller = null; this.lastChecked = this.clock(); }
@@ -128,17 +141,18 @@ class UpdateService {
         signal.throwIfAborted();
         this.set({ downloaded: 0, message: t("镜像下载失败，正在从 GitHub 下载…") });
       }
-      const release = await this.network.releaseForTag(candidate.mirrorTag, signal);
+      const release = await this.network.releaseForTag(candidate.mirrorTag, signal, this.channel);
       return this.network.download(matchingAsset(release, file), file, temporary, signal, progress);
     }
     return this.network.download(candidate.download, file, temporary, signal, progress);
   }
-  async download() {
+  async download({ background = false } = {}) {
     this.busy(); if (!this.candidate) throw new Error(t("请先检查更新。"));
     const candidate = this.candidate, { manifest, envelope, kind } = candidate;
     const controller = this.controller = new AbortController(); const file = manifest[kind];
+    if (background) this.backgroundTransfer = controller;
     const temporary = path.join(this.runtime.root, `${crypto.randomUUID()}.download`), unpacked = `${temporary}.unpacked`;
-    this.set({ status: 'downloading', downloaded: 0, message: candidate.mirrorTag ? t("正在从镜像下载并校验更新…") : t("正在下载并校验更新…") });
+    this.set({ status: 'downloading', downloaded: 0, notificationVersion: null, message: candidate.mirrorTag ? t("正在从镜像下载并校验更新…") : t("正在下载并校验更新…") });
     try {
       await this.downloadCandidate(candidate, file, temporary, controller.signal);
       if (kind === 'payload') {
@@ -153,7 +167,17 @@ class UpdateService {
           regular(files.archive, manifest.asarSize);
           if (hashFile(files.archive) !== manifest.asarSha256) throw new Error(t("已有更新缓存损坏，请移除更新缓存后重试。"));
         } else await fsp.rename(unpacked, files.archive);
+        controller.signal.throwIfAborted();
         atomicJson(files.manifest, envelope);
+        if (background && this.state.automatic && this.polling) {
+          // Remember this build across launches so a failed startup can stay on its rollback.
+          this.preferences.lastAutomaticVersion = manifest.version;
+          this.savePreferences();
+          this.runtime.activate(manifest.asarSha256);
+          this.ready = { kind, manifest };
+          return this.set({ status: 'ready', notificationVersion: manifest.version,
+            message: t("更新已准备好，下次启动时生效。也可以现在重启。") });
+        }
         this.runtime.validate(manifest.asarSha256);
         this.ready = { kind, manifest };
       } else {
@@ -171,6 +195,7 @@ class UpdateService {
       return this.set({ status: controller.signal.aborted ? 'available' : 'error', downloaded: 0, message: controller.signal.aborted ? t("下载已取消，可以重新下载。") : error.message });
     } finally {
       this.controller = null;
+      this.backgroundTransfer = null;
       for (const file of [temporary, unpacked]) await fsp.unlink(file).catch(() => {});
     }
   }

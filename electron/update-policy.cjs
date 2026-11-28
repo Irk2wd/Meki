@@ -53,15 +53,19 @@ function compatible(manifest, { electron, arch, bootstrap = BOOTSTRAP_VERSION, n
     (manifest.nativeIcon === undefined || manifest.nativeIcon === nativeIcon) &&
     (manifest.platform === 'darwin' ? ['x64', 'arm64'].includes(arch) : arch === 'x64');
 }
-function versionFromTag(tag) {
-  const value = typeof tag === 'string' ? /^(?:mekir-)?v([\d.]+)$/.exec(tag)?.[1] : null;
-  version(value);
+function updateChannel(value) {
+  return version(value).length === 4 ? 'beta' : 'stable';
+}
+function versionFromTag(tag, channel = 'stable') {
+  const value = typeof tag === 'string' ? /^(?:mekir-)?v(.+)$/.exec(tag)?.[1] : null;
+  if (updateChannel(value) === 'beta' && channel !== 'beta') throw new Error(t("更新版本号无效。"));
   return value;
 }
-function releaseInfo(release, repository = REPOSITORY) {
+function releaseInfo(release, repository = REPOSITORY, channel = 'stable') {
   if (repository !== REPOSITORY) throw new Error(t("更新仓库无效。"));
-  if (!release || release.draft || release.prerelease || !release.published_at || !Array.isArray(release.assets) || release.assets.length > 100) throw new Error(t("未找到可用的正式更新。"));
-  const value = versionFromTag(release.tag_name);
+  if (!release || release.draft || !release.published_at || !Array.isArray(release.assets) || release.assets.length > 100) throw new Error(t("未找到可用的更新。"));
+  const value = versionFromTag(release.tag_name, channel);
+  if (release.prerelease !== (updateChannel(value) === 'beta')) throw new Error(t("未找到可用的更新。"));
   return { version: value, notes: String(release.body || '').slice(0, 16000), url: `https://github.com/${repository}/releases/tag/${release.tag_name}` };
 }
 function asset(release, name) {
@@ -69,4 +73,4 @@ function asset(release, name) {
   if (matches.length !== 1 || !Number.isSafeInteger(matches[0].id) || matches[0].id <= 0 || !Number.isSafeInteger(matches[0].size) || matches[0].size <= 0) throw new Error(t("此版本缺少应用内更新文件，请等待发布者补齐。"));
   return matches[0];
 }
-module.exports = { REPOSITORY, BOOTSTRAP_VERSION, MAX_PAYLOAD, MAX_DOWNLOAD, digest, hashPattern, version, newer, names, verifyManifest, compatible, versionFromTag, releaseInfo, asset };
+module.exports = { REPOSITORY, BOOTSTRAP_VERSION, MAX_PAYLOAD, MAX_DOWNLOAD, digest, hashPattern, version, newer, names, verifyManifest, compatible, updateChannel, versionFromTag, releaseInfo, asset };

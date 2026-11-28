@@ -16,6 +16,7 @@ RELEASE_METADATA = (
     'package.json', 'package-lock.json', 'AGENTS.md', 'docs/releases/**', 'docs/updates.md',
     '.github/workflows/checks.yml', '.github/workflows/ci.yml', '.github/workflows/release.yml',
     'scripts/prepare-release.py', 'scripts/publish-release.py', 'scripts/release_version.py',
+    'scripts/sync-update-mirror.py', 'scripts/serve-update-mirror.go', 'tests/test_update_mirror_server.py',
 )
 
 

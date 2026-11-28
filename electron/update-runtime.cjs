@@ -5,7 +5,7 @@ const { t } = require('./i18n.mjs');
 const fs = process.versions.electron ? require('original-fs') : require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { hashPattern, verifyManifest, compatible, newer, BOOTSTRAP_VERSION } = require('./update-policy.cjs');
+const { hashPattern, verifyManifest, compatible, newer, updateChannel, BOOTSTRAP_VERSION } = require('./update-policy.cjs');
 
 function regular(file, limit) {
   const stat = fs.lstatSync(file);
@@ -54,6 +54,7 @@ class UpdateRuntime {
   validate(id) {
     const files = this.paths(id); regular(files.manifest, 65536);
     const manifest = verifyManifest(JSON.parse(fs.readFileSync(files.manifest, 'utf8')), this.key, { platform: this.platform });
+    if (updateChannel(this.baseVersion) === 'stable' && updateChannel(manifest.version) === 'beta') throw new Error(t("正式版仅接收正式更新。"));
     if (manifest.asarSha256 !== id || !compatible(manifest, this)) throw new Error(t("此轻量更新需要更新运行环境或应用图标，请使用完整安装器。"));
     if (regular(files.archive, manifest.asarSize).size !== manifest.asarSize || hashFile(files.archive) !== id) throw new Error(t("程序更新校验失败。"));
     return { manifest, archive: files.archive };

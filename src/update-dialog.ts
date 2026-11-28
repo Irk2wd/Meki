@@ -17,13 +17,13 @@ export class UpdateDialog {
       <div id="update-progress-row" hidden><progress id="update-progress" max="100" value="0" aria-label="${ht("更新下载进度")}"></progress><span id="update-progress-text"></span></div>
       <details id="update-release-notes" hidden><summary>${ht("版本说明")}</summary><pre id="update-notes"></pre></details>
       <p class="update-note">${ht("轻量更新只下载程序代码。更新运行环境或应用图标时需要完整安装器；macOS 安装器打开后需拖入“应用程序”。")}</p>
-      <label class="update-automatic"><input type="checkbox" id="automatic-updates">${ht("自动检查更新并提醒")}</label>
-      <p class="update-note">${ht("启动后检查一次，此后每 6 小时检查。不会自动下载或安装。")}</p>
+      <label class="update-automatic"><input type="checkbox" id="automatic-updates"><span id="automatic-updates-label"></span></label>
+      <p class="update-note" id="automatic-updates-note"></p>
       <div class="update-actions"><button type="button" data-update="check">${ht("检查更新")}</button><button type="button" data-update="cancel" hidden>${ht("取消下载")}</button><button type="button" data-update="download" class="primary-button" hidden>${ht("下载更新")}</button><button type="button" data-update="apply" class="primary-button" hidden>${ht("重启并更新")}</button></div>`;
     document.body.append(this.dialog);
     this.notice.id = 'update-notice'; this.notice.hidden = true;
     this.notice.setAttribute('role', 'status'); this.notice.setAttribute('aria-live', 'polite');
-    this.notice.innerHTML = `<div class="update-notice-heading"><strong id="update-notice-title"></strong><button type="button" data-update-notice="dismiss" aria-label="${ht("关闭此版本提醒")}" title="${ht("关闭此版本提醒")}">×</button></div><p>${ht("有新版本可用，查看说明后再决定更新。")}</p><button type="button" data-update-notice="view" class="primary-button">${ht("查看更新")}</button>`;
+    this.notice.innerHTML = `<div class="update-notice-heading"><strong id="update-notice-title"></strong><button type="button" data-update-notice="dismiss" aria-label="${ht("关闭此版本提醒")}" title="${ht("关闭此版本提醒")}">×</button></div><p id="update-notice-message"></p><button type="button" data-update-notice="view" class="primary-button">${ht("查看更新")}</button>`;
     document.body.append(this.notice);
     this.notice.addEventListener('click', event => {
       const action = (event.target as HTMLElement).closest<HTMLElement>('[data-update-notice]')?.dataset.updateNotice;
@@ -57,9 +57,13 @@ export class UpdateDialog {
   private renderNotice() {
     const version = this.state?.notificationVersion;
     if (this.dialog.open) this.dismissNotice();
-    this.notice.hidden = !version || version === this.dismissedVersion || this.state?.status !== 'available' ||
+    const ready = this.state?.status === 'ready';
+    this.notice.hidden = !version || version === this.dismissedVersion || (!ready && this.state?.status !== 'available') ||
       !document.hasFocus() || document.visibilityState === 'hidden' || !!document.querySelector('dialog[open]');
-    if (version) this.notice.querySelector('#update-notice-title')!.textContent = t("{0} {1} 已发布", productName, version);
+    if (version) {
+      this.notice.querySelector('#update-notice-title')!.textContent = t("{0} {1} 已发布", productName, version);
+      this.notice.querySelector('#update-notice-message')!.textContent = ready ? t("更新已准备好，下次启动时生效。也可以现在重启。") : t("有新版本可用，查看说明后再决定更新。");
+    }
   }
   private element<T extends HTMLElement = HTMLElement>(selector: string) { return this.dialog.querySelector<T>(selector)!; }
   async open() {
@@ -69,6 +73,11 @@ export class UpdateDialog {
   }
   private render(state: UpdateState) {
     this.state = state;
+    const beta = state.channel === 'beta';
+    this.element('#automatic-updates-label').textContent = beta ? t("自动更新 Beta 版") : t("自动检查更新并提醒");
+    this.element('#automatic-updates-note').textContent = beta
+      ? t("启动后及每 6 小时检查新版 Beta 和正式版。轻量更新在后台下载，下次启动时生效。完整安装包由你确认下载。")
+      : t("启动后检查一次，此后每 6 小时检查。不会自动下载或安装。");
     this.element<HTMLInputElement>('#automatic-updates').checked = state.automatic;
     this.renderNotice();
     const busy = this.pending || ['checking', 'downloading'].includes(state.status);

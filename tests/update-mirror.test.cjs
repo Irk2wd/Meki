@@ -13,9 +13,9 @@ const { UpdateRuntime } = require('../electron/update-runtime.cjs');
 const { UpdateService } = require('../electron/update-service.cjs');
 const { keys, fixture, server } = require('./update-fixture.cjs');
 
-async function setup(t, { runtimeVersion = '0.11.3', mirrorTimeout, installer = false } = {}) {
+async function setup(t, { runtimeVersion = '0.11.3', version = '0.12.0', mirrorTimeout, installer = false } = {}) {
   const pair = keys();
-  const update = fixture(pair, { platform: 'win32' });
+  const update = fixture(pair, { platform: 'win32', version });
   const remote = await server(update);
   t.after(() => remote.close());
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'meki-mirror-test-'));
@@ -62,6 +62,30 @@ test('mirror supports the signed full installer when the installed runtime is in
   assert.equal((await service.download()).status, 'ready');
   assert.deepEqual(await fs.readFile(service.prepareApply().path), update.installer);
   assert.deepEqual(githubRequests(), []);
+});
+
+test('beta clients use the beta mirror and retry the signed tag when a mirrored download fails', async t => {
+  const { service, remote, update, githubRequests } = await setup(t, { runtimeVersion: '1.6.2-beta.6', version: '1.6.2-beta.10' });
+  remote.betaMirror = remote.mirror; remote.mirror = null;
+  remote.mirrorBytes = Buffer.alloc(update.compressed.length);
+  assert.equal((await service.check()).latestVersion, update.manifest.version);
+  assert.equal(remote.requests[0].path, '/updates/beta/mekiR-update-windows.json');
+  assert.deepEqual(githubRequests(), []);
+  assert.equal((await service.download()).status, 'ready');
+  assert.deepEqual(githubRequests(), ['/repos/Irk2wd/Meki/releases/tags/mekir-v1.6.2-beta.10', '/repos/Irk2wd/Meki/releases/assets/2']);
+  remote.betaMirror = null;
+  const fallback = await service.check();
+  assert.equal(fallback.latestVersion, update.manifest.version);
+  assert.equal(fallback.notes, update.release.body);
+});
+
+test('a stable client rejects a signed beta pointer even on its own mirror path', async t => {
+  const { service, remote, githubRequests } = await setup(t, { runtimeVersion: '1.6.1', version: '1.6.2-beta.10' });
+  const state = await service.check();
+  assert.equal(remote.requests[0].path, '/updates/latest/mekiR-update-windows.json');
+  assert.equal(state.status, 'error');
+  assert.equal(state.kind, null);
+  assert.ok(githubRequests().every(request => !request.includes('/assets/')));
 });
 
 test('a fresh mirror confirms the current version while GitHub is unreachable', async t => {

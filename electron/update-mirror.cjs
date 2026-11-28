@@ -35,9 +35,10 @@ class MirrorUpdates {
     return response;
   }
 
-  async latest(filename, signal) {
+  async latest(filename, signal, channel = 'stable') {
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
-    const response = await this.request(`latest/${filename}`, timeout, 'application/json');
+    const directory = channel === 'beta' ? 'beta' : 'latest';
+    const response = await this.request(`${directory}/${filename}`, timeout, 'application/json');
     const update = JSON.parse((await readBytes(response, 65536)).toString('utf8'));
     if (!update || typeof update.notes !== 'string') throw new Error(t("更新清单无效。"));
     const age = Date.now() / 1000 - update.checkedAt;

@@ -19,7 +19,8 @@ function fixture(pair, { appId = APP_ID, version = '0.12.0', platform = process.
     installer: { name: files.installer, size: installer.length, sha256: digest(installer) } };
   const body = Buffer.from(JSON.stringify(manifest)), envelope = { schema: 1, body: body.toString('base64'), signature: crypto.sign(null, body, pair.privateKey).toString('base64') };
   const blobs = new Map([[1, Buffer.from(JSON.stringify(envelope))], [2, compressed], [3, installer]]);
-  const release = { tag_name: `v${version}`, published_at: '2026-10-29T00:00:00Z', draft: false, prerelease: false, body: '更新说明 <script>window.untrustedRelease=true</script>',
+  const beta = version.includes('-beta.');
+  const release = { tag_name: `${beta ? 'mekir-' : ''}v${version}`, published_at: '2026-10-29T00:00:00Z', draft: false, prerelease: beta, body: '更新说明 <script>window.untrustedRelease=true</script>',
     assets: [files.manifest, files.payload, files.installer].map((name, index) => ({ id: index + 1, name, state: 'uploaded', size: blobs.get(index + 1).length, digest: `sha256:${digest(blobs.get(index + 1))}` })) };
   return { manifest, envelope, payload, compressed, installer, blobs, release };
 }
@@ -29,15 +30,16 @@ async function server(initial) {
     if (request.url === '/__fixture_ready__') { response.writeHead(204).end(); return; }
     context.requests.push({ path: request.url, authorization: request.headers.authorization });
     if (request.url.startsWith('/updates/')) {
-      const { mirror, current } = context;
+      const { current } = context;
+      const mirror = request.url.startsWith('/updates/beta/') ? context.betaMirror : context.mirror;
       const { manifest, payload, installer } = names(current.manifest.version, current.manifest.platform);
-      if (mirror && request.url === `/updates/latest/${manifest}`) {
+      if (mirror && [`/updates/latest/${manifest}`, `/updates/beta/${manifest}`].includes(request.url)) {
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify(mirror)); return;
       }
-      const bytes = mirror && new Map([
-        [`/updates/releases/${mirror.tag}/${payload}`, context.mirrorBytes || current.compressed],
-        [`/updates/releases/${mirror.tag}/${installer}`, current.installer],
+      const bytes = new Map([
+        [`/updates/releases/${current.release.tag_name}/${payload}`, context.mirrorBytes || current.compressed],
+        [`/updates/releases/${current.release.tag_name}/${installer}`, current.installer],
       ]).get(request.url);
       if (!bytes) { response.writeHead(404).end(); return; }
       response.setHeader('Content-Length', bytes.length);

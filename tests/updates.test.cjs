@@ -63,9 +63,94 @@ test('beta installers have signed manifests and can upgrade to the next stable r
   assert.equal(policy.newer(beta, '1.6.2'), false);
   assert.equal(policy.newer(beta, beta), false);
   for (const invalid of ['1.6.2-beta.0', '1.6.2-beta.01', '1.6.2-beta.1.2']) assert.throws(() => policy.version(invalid));
-  // Both the mirror and GitHub discover updates through stable release tags.
   assert.throws(() => policy.versionFromTag('mekir-v' + beta));
-  assert.throws(() => policy.releaseInfo({ ...update.release, tag_name: 'mekir-v' + beta, prerelease: false }));
+  assert.equal(policy.releaseInfo(update.release, policy.REPOSITORY, 'beta').version, beta);
+  assert.equal(policy.releaseInfo({ ...update.release, tag_name: 'v' + beta }, policy.REPOSITORY, 'beta').version, beta);
+  for (const fields of [{ draft: true }, { prerelease: false }, { tag_name: 'other-v' + beta }, { tag_name: 'mekir-v1.6.2-rc.1' }]) {
+    assert.throws(() => policy.releaseInfo({ ...update.release, ...fields }, policy.REPOSITORY, 'beta'));
+  }
+});
+
+test('beta installations follow complete releases in version order, stable installations only follow finals', async t => {
+  const pair = keys();
+  for (const platform of ['win32', 'darwin']) {
+    const build = version => fixture(pair, { version, platform });
+    const latest = build('1.6.2-beta.10'), final = build('1.6.2'), previous = build('1.6.1');
+    const remote = await server(latest);
+    t.after(() => remote.close());
+    const network = new GithubUpdates({ testOrigin: remote.origin }), signal = new AbortController().signal;
+    const incomplete = build('1.6.3-beta.1').release;
+    remote.releases = [previous.release, { ...incomplete, assets: incomplete.assets.slice(0, 2) },
+      { ...incomplete, draft: true }, { ...incomplete, prerelease: false }, latest.release, build('1.6.2-beta.9').release];
+    assert.equal((await network.latest(signal, platform, 'beta')).tag_name, latest.release.tag_name);
+    assert.equal((await network.latest(signal, platform)).tag_name, previous.release.tag_name);
+    remote.releases.push(final.release);
+    assert.equal((await network.latest(signal, platform, 'beta')).tag_name, final.release.tag_name);
+    assert.equal((await network.latest(signal, platform)).tag_name, final.release.tag_name);
+  }
+});
+
+test('beta background updates activate on next launch and a failed startup stays rolled back', async t => {
+  const pair = keys(), update = fixture(pair, { version: '1.6.2-beta.10' });
+  const runtime = setup(t, pair, { baseVersion: '1.6.2-beta.6' }), remote = await server(update);
+  t.after(() => remote.close());
+  const network = new GithubUpdates({ testOrigin: remote.origin });
+  const background = async runtime => {
+    const service = new UpdateService({ runtime, network });
+    service.startAutomatic({ delay: 60000 });
+    await service.checkAutomatically();
+    service.stopAutomatic();
+    return service;
+  };
+  const prepared = await background(runtime);
+  assert.equal(prepared.snapshot().status, 'ready', prepared.snapshot().message);
+  assert.equal(prepared.snapshot().notificationVersion, update.manifest.version);
+  assert.equal(runtime.version, '1.6.2-beta.6');
+  assert.equal(runtime.readState().current, update.manifest.asarSha256);
+  const reopen = baseVersion => new UpdateRuntime({ ...runtime, userData: path.dirname(runtime.root), baseVersion });
+  const first = reopen(runtime.baseVersion);
+  assert.ok(first.selectStartup()); assert.equal(first.version, update.manifest.version);
+  const rollback = reopen(runtime.baseVersion);
+  assert.equal(rollback.selectStartup(), null);
+  remote.requests.length = 0;
+  const recovered = await background(rollback);
+  assert.equal(recovered.snapshot().status, 'available');
+  assert.equal(rollback.readState().current, null);
+  assert.ok(!remote.requests.some(request => request.path.endsWith('/assets/2')));
+  recovered.dismissNotification(update.manifest.version);
+  assert.equal((await background(rollback)).snapshot().notificationVersion, null);
+  assert.equal(new UpdateService({ runtime: rollback, network }).snapshot().automatic, true);
+  store(runtime, update);
+  assert.throws(() => reopen('1.6.1').activate(update.manifest.asarSha256), /正式版/);
+});
+
+test('beta checks respect opt-out and ask before downloading an incompatible installer', async t => {
+  const { pair, remote } = await connected(t, { version: '1.6.2-beta.7', electron: '99.0.0' });
+  const runtime = setup(t, pair, { baseVersion: '1.6.2-beta.6' });
+  const service = new UpdateService({ runtime, network: new GithubUpdates({ testOrigin: remote.origin }) });
+  service.setAutomatic(false); service.startAutomatic({ delay: 60000 });
+  await service.checkAutomatically(); assert.equal(remote.requests.length, 0);
+  service.setAutomatic(true); await service.checkAutomatically(); service.stopAutomatic();
+  assert.equal(service.snapshot().notificationVersion, '1.6.2-beta.7');
+  assert.equal(service.snapshot().kind, 'installer');
+  assert.ok(!remote.requests.some(request => request.path.endsWith('/assets/3')));
+  assert.equal(runtime.readState().current, null);
+});
+
+test('turning off beta auto-update during a background transfer leaves the running version installed', async t => {
+  const { pair, remote } = await connected(t, { version: '1.6.2-beta.8' });
+  const runtime = setup(t, pair, { baseVersion: '1.6.2-beta.6' });
+  let started;
+  const downloading = new Promise(resolve => { started = resolve; });
+  const service = new UpdateService({ runtime, network: new GithubUpdates({ testOrigin: remote.origin }),
+    notify: state => { if (state.status === 'downloading') started(); } });
+  remote.holdDownloads = true;
+  service.startAutomatic({ delay: 60000 });
+  const check = service.checkAutomatically();
+  await downloading; service.setAutomatic(false); await check; service.stopAutomatic();
+  assert.equal(service.snapshot().status, 'available');
+  assert.equal(runtime.readState().current, null);
+  assert.equal(fs.readdirSync(runtime.root).some(name => name.endsWith('.download')), false);
 });
 
 test('signed manifests bind the code, installer, platform and release; substituted signatures fail', () => {

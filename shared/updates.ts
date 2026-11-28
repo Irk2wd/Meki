@@ -10,5 +10,6 @@ export interface UpdateState {
   total: number;
   message: string;
   automatic: boolean;
+  channel: 'stable' | 'beta';
   notificationVersion: string | null;
 }
