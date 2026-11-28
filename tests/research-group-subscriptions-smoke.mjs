@@ -30,14 +30,24 @@ try {
   page = await app.firstWindow();
   page.setDefaultTimeout(10000);
   page.on('pageerror', e => errors.push(e.message));
+  await app.evaluate(({BrowserWindow}) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    window.show();
+    window.focus();
+  });
+  await page.emulateMedia({reducedMotion:'reduce'});
   await page.locator('#shell[data-ready=true]').waitFor();
   const dialog = page.locator('#research-subscription-groups');
   const chooser = page.locator('#research-project-picker');
   const output = path.join(root,'test-results');
   await fs.mkdir(output,{recursive:true});
   const folder = await fs.mkdtemp(path.join(output,'group-subscriptions-'));
-  const picker = () => page.locator('.research-project-switch').click();
+  const picker = async () => {
+    await page.locator('.research-project-switch').click();
+    await page.locator('#research-project-picker[open]').waitFor();
+  };
   const library = async () => { await picker(); await page.locator('[data-subscription-groups]').click(); };
+  const capture = file => page.screenshot({path:path.join(folder,file)});
   const row = id => dialog.locator(`[data-group-project="${id}"]`);
   const group = id => dialog.locator(`[data-group-choice="${id}"]`).click();
   const focused = async selector => {
@@ -52,7 +62,7 @@ try {
   };
   const resize = (width,height) => app.evaluate(({BrowserWindow},[w,h]) => BrowserWindow.getAllWindows()[0].setContentSize(w,h),[width,height]);
   await picker();
-  await chooser.screenshot({path:path.join(folder,'project-picker.png'),animations:'disabled'});
+  await capture('project-picker.png');
   await chooser.locator('[data-action=research-open-project]').click();
   await page.waitForFunction(() => !document.body.classList.contains('is-busy'));
   assert.ok(await chooser.isVisible(), 'canceling the folder chooser stays in the picker');
@@ -113,7 +123,7 @@ try {
   await dialog.locator('[data-account-edit]').click();
   await dialog.locator('[name=url]').waitFor(); await dialog.locator('[data-groups-back]').click();
   await focused('[data-account-edit]');
-  await chooser.screenshot({path:path.join(folder,'subscriptions-wide.png'),animations:'disabled'});
+  await capture('subscriptions-wide.png');
   host.calls.length=0;
   await row('forest').locator('[data-open-copy]').click();
   await page.getByRole('heading',{name:'森林树冠',exact:true}).waitFor();
@@ -185,7 +195,7 @@ try {
       const r=el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     }), selector);
   }
-  await chooser.screenshot({path:path.join(folder,'subscriptions-compact.png'),animations:'disabled'});
+  await capture('subscriptions-compact.png');
   await resize(480,420);
   await page.evaluate(() => document.documentElement.style.setProperty('--ui-scale','1.4'));
   assert.ok(await chooser.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().bottom <= innerHeight));
