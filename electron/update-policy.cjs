@@ -3,8 +3,8 @@ const { t } = require('./i18n.mjs');
 
 const crypto = require('node:crypto');
 const { APP_ID, REPOSITORY, UPDATE_PREFIX, installerName, parseVersion } = require('./app-identity.cjs');
-// Older updaters cannot compare installed icons, so they must use a full installer.
-const BOOTSTRAP_VERSION = 3;
+// The installed launcher must understand the persisted channel and the return to stable.
+const BOOTSTRAP_VERSION = 4;
 const MAX_PAYLOAD = 512 * 1024 * 1024;
 const MAX_DOWNLOAD = 2 * 1024 * 1024 * 1024;
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');

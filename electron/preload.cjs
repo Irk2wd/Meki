@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('meki', Object.freeze({
   updateState: () => invoke('update-state'),
   checkUpdate: () => invoke('check-update'),
   setAutomaticUpdates: enabled => invoke('set-automatic-updates', enabled),
+  setBetaUpdates: enabled => invoke('set-beta-updates', enabled),
   dismissUpdateNotification: version => invoke('dismiss-update-notification', version),
   downloadUpdate: () => invoke('download-update'),
   cancelUpdate: () => invoke('cancel-update'),

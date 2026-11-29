@@ -16,7 +16,8 @@ export class UpdateDialog {
       <p id="update-version"></p><p id="update-message" role="status" aria-live="polite"></p>
       <div id="update-progress-row" hidden><progress id="update-progress" max="100" value="0" aria-label="${ht("更新下载进度")}"></progress><span id="update-progress-text"></span></div>
       <details id="update-release-notes" hidden><summary>${ht("版本说明")}</summary><pre id="update-notes"></pre></details>
-      <p class="update-note">${ht("轻量更新只下载程序代码。更新运行环境或应用图标时需要完整安装器；macOS 安装器打开后需拖入“应用程序”。")}</p>
+      <p class="update-note">${ht("轻量更新只下载程序代码。更换启动器、运行环境或应用图标时需要完整安装器。macOS 安装器打开后需拖入“应用程序”。")}</p>
+      <label class="update-automatic"><input type="checkbox" id="beta-updates" disabled><span>${ht("接收 Beta 更新")}</span></label>
       <label class="update-automatic"><input type="checkbox" id="automatic-updates"><span id="automatic-updates-label"></span></label>
       <p class="update-note" id="automatic-updates-note"></p>
       <div class="update-actions"><button type="button" data-update="check">${ht("检查更新")}</button><button type="button" data-update="cancel" hidden>${ht("取消下载")}</button><button type="button" data-update="download" class="primary-button" hidden>${ht("下载更新")}</button><button type="button" data-update="apply" class="primary-button" hidden>${ht("重启并更新")}</button></div>`;
@@ -37,6 +38,10 @@ export class UpdateDialog {
         if (this.state) this.element<HTMLInputElement>('#automatic-updates').checked = this.state.automatic;
         this.element('#update-message').textContent = String(error);
       }).finally(() => { input.disabled = false; });
+    });
+    this.element<HTMLInputElement>('#beta-updates').addEventListener('change', event => {
+      const enabled = (event.target as HTMLInputElement).checked;
+      void this.run(() => window.meki.setBetaUpdates(enabled));
     });
     this.dialog.addEventListener('click', event => {
       const action = (event.target as HTMLElement).closest<HTMLElement>('[data-update]')?.dataset.update;
@@ -72,8 +77,12 @@ export class UpdateDialog {
     catch (error) { this.element('#update-message').textContent = String(error); }
   }
   private render(state: UpdateState) {
+    const channelChanged = state.channel !== this.state?.channel;
     this.state = state;
     const beta = state.channel === 'beta';
+    const checkbox = this.element<HTMLInputElement>('#beta-updates');
+    if (!this.pending || channelChanged) checkbox.checked = beta;
+    checkbox.disabled = this.pending;
     this.element('#automatic-updates-label').textContent = beta ? t("自动更新 Beta 版") : t("自动检查更新并提醒");
     this.element('#automatic-updates-note').textContent = beta
       ? t("启动后及每 6 小时检查新版 Beta 和正式版。轻量更新在后台下载，下次启动时生效。完整安装包由你确认下载。")
@@ -81,17 +90,21 @@ export class UpdateDialog {
     this.element<HTMLInputElement>('#automatic-updates').checked = state.automatic;
     this.renderNotice();
     const busy = this.pending || ['checking', 'downloading'].includes(state.status);
-    this.element('#update-version').textContent = t("当前版本 {0}{1}", state.currentVersion, state.latestVersion ? t(" · 最新版本 {0}", state.latestVersion) : '');
+    const latest = state.latestVersion
+      ? (state.returningToStable ? t(" · 正式版 {0}", state.latestVersion) : t(" · 最新版本 {0}", state.latestVersion)) : '';
+    this.element('#update-version').textContent = t("当前版本 {0}{1}", state.currentVersion, latest);
     this.element('#update-message').textContent = state.message;
     this.element('#update-message').classList.toggle('error', state.status === 'error');
     this.element<HTMLButtonElement>('[data-update="check"]').disabled = busy;
     this.element('[data-update="download"]').hidden = !['available', 'error'].includes(state.status) || !state.kind;
     this.element<HTMLButtonElement>('[data-update="download"]').disabled = busy;
-    this.element('[data-update="download"]').textContent = t("下载{0} · {1}", state.kind === 'installer' ? t("安装器") : t("轻量更新"), size(state.total));
+    const download = state.kind === 'installer' ? t("安装器") : state.returningToStable ? t("正式版") : t("轻量更新");
+    this.element('[data-update="download"]').textContent = t("下载{0} · {1}", download, size(state.total));
     this.element('[data-update="cancel"]').hidden = !['checking', 'downloading'].includes(state.status);
     this.element('[data-update="apply"]').hidden = state.status !== 'ready';
     this.element<HTMLButtonElement>('[data-update="apply"]').disabled = this.pending;
-    this.element('[data-update="apply"]').textContent = state.kind === 'installer' ? t("打开安装器") : t("重启并更新");
+    this.element('[data-update="apply"]').textContent = state.kind === 'installer' ? t("打开安装器")
+      : state.returningToStable ? t("重启并切回正式版") : t("重启并更新");
     this.element('#update-progress-row').hidden = state.status !== 'downloading';
     this.element<HTMLProgressElement>('#update-progress').value = state.total ? state.downloaded / state.total * 100 : 0;
     this.element('#update-progress-text').textContent = `${size(state.downloaded)} / ${size(state.total)}`;
@@ -101,12 +114,16 @@ export class UpdateDialog {
   private async action(action: string) {
     if (action === 'close') { this.dialog.close(); return; }
     if (action === 'cancel') { await window.meki.cancelUpdate(); return; }
+    if (action === 'check') await this.run(() => window.meki.checkUpdate());
+    if (action === 'download') await this.run(() => window.meki.downloadUpdate());
+    if (action === 'apply') await this.run(this.apply);
+  }
+  private async run(task: () => Promise<UpdateState | void>) {
     if (this.pending) return;
     this.pending = true; if (this.state) this.render(this.state);
     try {
-      if (action === 'check') this.render(await window.meki.checkUpdate());
-      if (action === 'download') this.render(await window.meki.downloadUpdate());
-      if (action === 'apply') await this.apply();
+      const state = await task();
+      if (state) this.render(state);
     } catch (error) {
       const message = String(error).replace(/^Error: /, '');
       if (this.state) this.state = { ...this.state, message }; else this.element('#update-message').textContent = message;

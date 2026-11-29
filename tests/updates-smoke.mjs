@@ -16,14 +16,18 @@ const pair = keys(), run = await fs.mkdtemp(path.join(root, 'test-results', 'upd
 const profile = path.join(run, 'profile'), documentPath = path.join(run, '更新期间的文稿.md');
 const publicPath = path.join(run, 'verification.pem'), original = '\uFEFF# 更新检查\r\n\r\n保存我的文字。\r\n';
 await fs.writeFile(documentPath, original); await fs.writeFile(publicPath, pair.publicKey);
-const source = path.join(run, 'synthetic-payload'); await fs.mkdir(path.join(source, 'electron'), { recursive: true });
 const main = process.env.MEKI_EXECUTABLE
   ? path.join(path.dirname(process.env.MEKI_EXECUTABLE), ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources']), 'app.asar', 'electron', 'main.cjs')
   : path.join(root, 'electron', 'main.cjs');
-await fs.writeFile(path.join(source, 'package.json'), JSON.stringify({ name: 'meki', version: updateVersion }));
-await fs.writeFile(path.join(source, 'electron', 'main.cjs'), `require('node:fs').writeFileSync(require('node:path').join(require('electron').app.getPath('userData'),'updated-code-loaded.txt'),${JSON.stringify(updateVersion)});require(${JSON.stringify(main)});`);
-const archive = path.join(run, 'synthetic.asar'); await require('@electron/asar').createPackage(source, archive);
-const update = fixture(pair, { version: updateVersion, electron: pkg.devDependencies.electron, payload: await fs.readFile(archive) }), remote = await server(update);
+async function signedUpdate(label, version) {
+  const source = path.join(run, label), archive = `${source}.asar`;
+  await fs.mkdir(path.join(source, 'electron'), { recursive: true });
+  await fs.writeFile(path.join(source, 'package.json'), JSON.stringify({ name: 'meki', version }));
+  await fs.writeFile(path.join(source, 'electron', 'main.cjs'), `require('node:fs').writeFileSync(require('node:path').join(require('electron').app.getPath('userData'),'updated-code-loaded.txt'),${JSON.stringify(version)});require(${JSON.stringify(main)});`);
+  await require('@electron/asar').createPackage(source, archive);
+  return fixture(pair, { version, electron: pkg.devDependencies.electron, payload: await fs.readFile(archive) });
+}
+const update = await signedUpdate('synthetic-payload', updateVersion), remote = await server(update);
 const env = { ...process.env, MEKI_TEST: '1', MEKI_USER_DATA: profile, MEKI_TEST_OPEN_PATH: documentPath, MEKI_TEST_SAVE_PATH: documentPath,
   MEKI_TEST_DISCARD: 'cancel', MEKI_TEST_UPDATE_KEY: publicPath, MEKI_TEST_UPDATE_SERVER: remote.origin };
 delete env.ELECTRON_RUN_AS_NODE;
@@ -149,6 +153,50 @@ try {
   assert.match(await page.locator('#update-message').textContent(), /回退/);
   assert.ok((await fs.readFile(documentPath, 'utf8')).includes('更新前的新内容'));
   assert.deepEqual(errors, []); pass('a damaged cached update falls back to the installed editor on the next real launch and preserves documents');
+
+  await exit();
+  const betaUpdate = beta ? update : await signedUpdate('switch-beta', `${major}.${minor}.${patch + 1}-beta.1`);
+  const stableVersion = `${major}.${minor}.${beta && patch ? patch - 1 : patch}`;
+  const stableUpdate = await signedUpdate('switch-stable', stableVersion);
+  const channelEnv = { ...env, MEKI_USER_DATA: path.join(run, 'switch-profile') };
+  const beforeSwitch = await fs.readFile(documentPath);
+  const toggle = () => page.getByRole('checkbox', { name: '接收 Beta 更新' });
+  async function applyAndRestart() {
+    await action('download'); await status('ready');
+    await action('apply'); await waitApply();
+    await exit(); await launch(channelEnv);
+    await page.locator('[data-action="updates"]').click();
+  }
+  await launch(channelEnv); await page.locator('[data-action="updates"]').click();
+  assert.equal(await toggle().isChecked(), Boolean(beta));
+  if (!beta) {
+    remote.current = betaUpdate;
+    await toggle().check();
+    assert.equal((await status('available')).latestVersion, betaUpdate.manifest.version);
+    await applyAndRestart();
+  }
+  remote.current = stableUpdate;
+  await toggle().uncheck();
+  const returning = await status('available');
+  assert.equal(returning.latestVersion, stableVersion);
+  assert.equal(returning.kind, 'payload');
+  assert.equal(returning.returningToStable, true);
+  assert.match(await page.locator('#update-version').textContent(), /正式版/);
+  assert.match(await page.locator('[data-update="download"]').textContent(), /下载正式版/);
+  await page.screenshot({ path: path.join(run, 'return-to-stable.png') });
+  await applyAndRestart();
+  assert.equal((await status('idle')).currentVersion, stableVersion);
+  assert.equal(await toggle().isChecked(), false);
+
+  remote.current = betaUpdate;
+  await toggle().check();
+  assert.equal((await status('available')).latestVersion, betaUpdate.manifest.version);
+  await applyAndRestart();
+  assert.equal((await status('idle')).currentVersion, betaUpdate.manifest.version);
+  assert.equal(await toggle().isChecked(), true);
+  assert.deepEqual(await fs.readFile(documentPath), beforeSwitch);
+  assert.deepEqual(errors, []);
+  pass('the in-app channel switch applies signed stable and beta patches across real restarts and preserves documents');
 } catch (error) {
   if (page) await page.screenshot({ path: path.join(run, 'last-state.png') }).catch(() => {});
   throw error;

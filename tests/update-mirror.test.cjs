@@ -88,6 +88,20 @@ test('a stable client rejects a signed beta pointer even on its own mirror path'
   assert.ok(githubRequests().every(request => !request.includes('/assets/')));
 });
 
+test('leaving beta downloads the compatible stable release from the stable mirror', async t => {
+  const { service, runtime, remote, update, githubRequests } = await setup(t, { runtimeVersion: '1.6.2-beta.8', version: '1.6.1' });
+  remote.publicAvailable = false;
+  const offered = await service.setBetaUpdates(false);
+  assert.equal(offered.kind, 'payload');
+  assert.equal(offered.latestVersion, '1.6.1');
+  assert.equal(remote.requests[0].path, '/updates/latest/mekiR-update-windows.json');
+  assert.equal((await service.download()).status, 'ready');
+  runtime.activate(service.prepareApply().manifest.asarSha256);
+  assert.equal(runtime.selectStartup(), runtime.paths(update.manifest.asarSha256).archive);
+  assert.equal(runtime.version, '1.6.1');
+  assert.deepEqual(githubRequests(), []);
+});
+
 test('a fresh mirror confirms the current version while GitHub is unreachable', async t => {
   const { update, remote, service, githubRequests } = await setup(t, { runtimeVersion: '0.12.0' });
   remote.publicAvailable = false;

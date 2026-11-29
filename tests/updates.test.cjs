@@ -33,6 +33,9 @@ function store(runtime, update) {
   const files = runtime.paths(update.manifest.asarSha256);
   fs.writeFileSync(files.archive, update.payload); atomicJson(files.manifest, update.envelope);
 }
+function reopen(runtime, baseVersion = runtime.baseVersion) {
+  return new UpdateRuntime({ ...runtime, userData: path.dirname(runtime.root), baseVersion });
+}
 async function applicationArchive(directory, platform) {
   const source = path.join(directory, `application-${platform}`), asar = `${source}.asar`, icon = Buffer.from(`synthetic ${platform} application icon`);
   fs.mkdirSync(path.join(source, 'assets'), { recursive: true });
@@ -107,10 +110,9 @@ test('beta background updates activate on next launch and a failed startup stays
   assert.equal(prepared.snapshot().notificationVersion, update.manifest.version);
   assert.equal(runtime.version, '1.6.2-beta.6');
   assert.equal(runtime.readState().current, update.manifest.asarSha256);
-  const reopen = baseVersion => new UpdateRuntime({ ...runtime, userData: path.dirname(runtime.root), baseVersion });
-  const first = reopen(runtime.baseVersion);
+  const first = reopen(runtime);
   assert.ok(first.selectStartup()); assert.equal(first.version, update.manifest.version);
-  const rollback = reopen(runtime.baseVersion);
+  const rollback = reopen(runtime);
   assert.equal(rollback.selectStartup(), null);
   remote.requests.length = 0;
   const recovered = await background(rollback);
@@ -121,7 +123,100 @@ test('beta background updates activate on next launch and a failed startup stays
   assert.equal((await background(rollback)).snapshot().notificationVersion, null);
   assert.equal(new UpdateService({ runtime: rollback, network }).snapshot().automatic, true);
   store(runtime, update);
-  assert.throws(() => reopen('1.6.1').activate(update.manifest.asarSha256), /正式版/);
+  assert.throws(() => reopen(runtime, '1.6.1').activate(update.manifest.asarSha256), /正式版/);
+});
+
+test('a stable installation can opt into a beta patch and return to its bundled stable version', async t => {
+  const pair = keys(), beta = fixture(pair, { version: '1.6.2-beta.8' });
+  const stable = fixture(pair, { version: '1.6.1', payload: Buffer.from('stable application') });
+  const runtime = setup(t, pair, { baseVersion: stable.manifest.version }), remote = await server(beta);
+  t.after(() => remote.close());
+  const network = new GithubUpdates({ testOrigin: remote.origin });
+  const service = new UpdateService({ runtime, network });
+  assert.equal(service.snapshot().channel, 'stable');
+  assert.equal((await service.check()).status, 'error', 'the default stable channel excludes beta packages');
+  const offer = await service.setBetaUpdates(true);
+  assert.equal(offer.latestVersion, beta.manifest.version);
+  assert.equal(offer.kind, 'payload');
+  assert.equal((await service.download()).status, 'ready');
+  runtime.activate(service.prepareApply().manifest.asarSha256);
+  const running = reopen(runtime);
+  assert.ok(running.selectStartup()); running.healthy();
+  assert.equal(running.version, beta.manifest.version);
+
+  remote.current = stable;
+  const betaService = new UpdateService({ runtime: running, network });
+  const returned = await betaService.setBetaUpdates(false);
+  assert.equal(returned.channel, 'stable');
+  assert.equal(returned.returningToStable, true);
+  assert.equal(returned.latestVersion, stable.manifest.version);
+  assert.equal(returned.kind, 'payload');
+  assert.equal((await betaService.download()).status, 'ready');
+  running.activate(betaService.prepareApply().manifest.asarSha256);
+  const back = reopen(running);
+  assert.equal(back.selectStartup(), null, 'the exact stable build is already installed');
+  assert.equal(back.channel, 'stable');
+  assert.equal(back.version, stable.manifest.version);
+});
+
+test('a beta installer can boot a signed older stable patch until a newer installer takes over', async t => {
+  const pair = keys(), stable = fixture(pair, { version: '1.6.1', bootstrap: 3 });
+  const runtime = setup(t, pair, { baseVersion: '1.6.2-beta.8' }), remote = await server(stable);
+  t.after(() => remote.close());
+  const network = new GithubUpdates({ testOrigin: remote.origin });
+  const service = new UpdateService({ runtime, network });
+  assert.equal((await service.check()).status, 'current');
+  store(runtime, stable);
+  assert.throws(() => runtime.activate(stable.manifest.asarSha256), /相同或更早/);
+
+  assert.equal((await service.setBetaUpdates(false)).latestVersion, stable.manifest.version);
+  assert.equal((await service.download()).status, 'ready');
+  runtime.activate(service.prepareApply().manifest.asarSha256);
+  const first = reopen(runtime);
+  assert.ok(first.selectStartup()); first.healthy();
+  assert.equal(first.version, stable.manifest.version);
+  assert.equal(first.channel, 'stable');
+  remote.current = fixture(pair, { version: '1.6.3-beta.1' });
+  const optedIn = await new UpdateService({ runtime: first, network }).setBetaUpdates(true);
+  assert.equal(optedIn.latestVersion, remote.current.manifest.version);
+  const beforeApplying = reopen(first);
+  assert.ok(beforeApplying.selectStartup()); beforeApplying.healthy();
+  assert.equal(beforeApplying.version, stable.manifest.version, 'opt-in alone does not replace running stable code');
+  assert.equal(beforeApplying.channel, 'beta');
+  const updatedInstaller = reopen(beforeApplying, '1.6.2');
+  assert.equal(updatedInstaller.selectStartup(), null);
+  assert.equal(updatedInstaller.version, '1.6.2');
+});
+
+test('leaving beta cancels an in-flight transfer or queued startup before checking stable', { timeout: 15000 }, async t => {
+  const pair = keys(), beta = fixture(pair, { version: '1.6.2-beta.9' });
+  const stable = fixture(pair, { version: '1.6.1', payload: Buffer.from('stable application') });
+  const remote = await server(beta), network = new GithubUpdates({ testOrigin: remote.origin });
+  t.after(() => remote.close());
+  for (const inFlight of [true, false]) {
+    remote.current = beta; remote.holdDownloads = inFlight;
+    const runtime = setup(t, pair, { baseVersion: '1.6.2-beta.8' });
+    let streamed;
+    const progress = new Promise(resolve => { streamed = resolve; });
+    const service = new UpdateService({ runtime, network, notify: state => {
+      if (state.status === 'downloading' && state.downloaded > 0) streamed();
+    } });
+    service.startAutomatic({ delay: 60000 });
+    const pending = service.checkAutomatically();
+    try {
+      await (inFlight ? progress : pending);
+      assert.equal(runtime.readState().current, inFlight ? null : beta.manifest.asarSha256);
+      remote.current = stable;
+      const choice = service.setBetaUpdates(false);
+      await Promise.all([pending, choice]);
+      assert.equal(service.snapshot().latestVersion, stable.manifest.version);
+      assert.equal(service.snapshot().status, 'available', service.snapshot().message);
+      assert.throws(() => service.prepareApply());
+      assert.equal(runtime.readState().current, null);
+      assert.equal(reopen(runtime).channel, 'stable');
+      assert.ok(!fs.readdirSync(runtime.root).some(file => file.endsWith('.download')));
+    } finally { service.stopAutomatic(); }
+  }
 });
 
 test('beta checks respect opt-out and ask before downloading an incompatible installer', async t => {

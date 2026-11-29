@@ -542,6 +542,7 @@ function registerIpc() {
   register('update-state', () => updater().snapshot());
   register('check-update', () => updater().check());
   register('set-automatic-updates', enabled => updater().setAutomatic(enabled));
+  register('set-beta-updates', enabled => updater().setBetaUpdates(enabled));
   register('dismiss-update-notification', version => updater().dismissNotification(version));
   register('download-update', () => updater().download());
   register('cancel-update', () => updater().cancel());
